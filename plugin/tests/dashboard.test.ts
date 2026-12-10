@@ -53,9 +53,73 @@ describe('Experiment Room dashboard JSON', () => {
     expect(sql.length).toBeGreaterThanOrEqual(4);
     for (const q of sql) {
       expect(q).not.toMatch(/\$flag_exposure/);
-      expect(q).toMatch(/\$experiment/);
+      expect(q).toMatch(/\$\{experiment:sqlstring\}/);
       // read only: no statement other than SELECT
       expect(q).not.toMatch(/\b(insert|update|delete|drop|alter|create|grant|truncate)\b/i);
+    }
+  });
+
+  it('never interpolates $experiment raw into SQL: always ${experiment:sqlstring} cast to bigint', () => {
+    const sql = panels.flatMap((p) => p.targets.map((t) => t.rawSql ?? '')).filter(Boolean);
+    expect(sql.length).toBe(5);
+    for (const q of sql) {
+      // no bare $experiment and no ${experiment} in any format other than sqlstring
+      expect(q).not.toMatch(/\$experiment\b/);
+      expect(q).not.toMatch(/\$\{experiment(?!:sqlstring\})/);
+      // the old [[experiment]] syntax is still interpolated raw by Grafana
+      expect(q).not.toMatch(/\[\[experiment/);
+      const uses = q.match(/.*\$\{experiment:sqlstring\}.*/g) ?? [];
+      expect(uses.length).toBeGreaterThanOrEqual(1);
+      for (const line of uses) {
+        expect(line).toMatch(/(e\.id|em\.experiment_id) = \$\{experiment:sqlstring\}::bigint\s*$/);
+      }
+    }
+    // the conversions panel filters two tables by the experiment
+    const conversions = sql.find((q) => /conv AS \(/.test(q))!;
+    expect(conversions.match(/\$\{experiment:sqlstring\}::bigint/g)?.length).toBe(2);
+  });
+
+  describe('conversions panel', () => {
+    const conversionSql = panels.flatMap((p) => p.targets.map((t) => t.rawSql ?? '')).filter((q) => /conv AS \(/.test(q));
+
+    it('exists exactly once', () => {
+      expect(conversionSql.length).toBe(1);
+    });
+
+    it("takes each identity's first conversion AFTER its first exposure, not its first conversion ever", () => {
+      const q = conversionSql[0];
+      const cte = /conv AS \(([\s\S]*?)\n\)/.exec(q)![1];
+      // the exposure join and the >= exposure filter are inside the CTE, i.e. before DISTINCT ON picks the first row
+      expect(cte).toMatch(/JOIN first_exposure f ON f\.identifier = s\.identifier/);
+      expect(cte).toMatch(/s\."timestamp" >= f\.exposed_at/);
+      expect(cte).toMatch(/DISTINCT ON \(s\.identifier\)/);
+      expect(cte.indexOf('f.exposed_at')).toBeLessThan(cte.indexOf('ORDER BY'));
+      // still inside the experiment window
+      expect(cte).toMatch(/s\."timestamp" >= exp\.started_at/);
+      expect(cte).toMatch(/exp\.ended_at IS NULL OR s\."timestamp" <= exp\.ended_at/);
+      // the outer query only applies the dashboard time range
+      const outer = q.slice(q.indexOf('SELECT date_trunc'));
+      expect(outer).toMatch(/WHERE \$__timeFilter\(c\.converted_at\)/);
+      expect(outer).not.toMatch(/converted_at >= f\.exposed_at/);
+    });
+  });
+
+  it('names the per-minute series with the same (empty) mapping as the SRM panels', () => {
+    const all = panels.flatMap((p) => p.targets.map((t) => t.rawSql ?? '')).filter(Boolean);
+    const conversions = all.filter((q) => /conv AS \(/.test(q));
+    const exposures = all.filter((q) => /AS exposures/.test(q));
+    expect(conversions.length).toBe(1);
+    expect(exposures.length).toBe(1);
+    // the SRM panels map the variant with COALESCE(NULLIF(variant, ''), '(empty)'); panels 4 and 5 use the same expression
+    expect(conversions[0]).toMatch(
+      /SELECT date_trunc\('minute', c\.converted_at\) AS time, COALESCE\(NULLIF\(f\.variant, ''\), '\(empty\)'\) AS metric, count\(\*\) AS conversions/
+    );
+    expect(exposures[0]).toMatch(
+      /SELECT date_trunc\('minute', exposed_at\) AS time, COALESCE\(NULLIF\(variant, ''\), '\(empty\)'\) AS metric, count\(\*\) AS exposures/
+    );
+    // no raw variant value is used as the series name any more
+    for (const q of [...conversions, ...exposures]) {
+      expect(q).not.toMatch(/\bvariant AS metric/);
     }
   });
 

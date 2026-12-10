@@ -9,8 +9,13 @@ on:
 
 permissions: read-all
 
+# DISABLED until the project has a plugin-only release flow: grafana/plugin-actions/build-plugin has no working-directory
+# input and builds at the repo root, but the plugin is in plugin/ (the root has no package.json). To re-enable, either
+# release from a repo that has the plugin at its root, or replace this job with explicit steps (pnpm install and build in
+# plugin/, zip the dist folder, create the release).
 jobs:
   release:
+    if: ${{ false }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

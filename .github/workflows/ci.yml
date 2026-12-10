@@ -13,7 +13,31 @@ on:
 permissions:
   contents: read
 
+# The plugin lives in plugin/ (the repo root is the whole FlagScope project). Every `run` step of the plugin jobs
+# starts there; `uses` steps take paths relative to the repo root, so they say `plugin/...` explicitly.
+defaults:
+  run:
+    working-directory: plugin
+
 jobs:
+  gatekeeper:
+    name: Gatekeeper tests
+    runs-on: ubuntu-latest
+    # The gatekeeper has no dependencies and runs on node:22-alpine in the stack, so test it on Node 22 from the repo root.
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Node.js environment
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Gatekeeper unit tests
+        run: node --test stack/gatekeeper/gatekeeper.test.mjs
+
   build:
     name: Build, lint and unit tests
     runs-on: ubuntu-latest
@@ -31,11 +55,14 @@ jobs:
       # pnpm action uses the packageManager field in package.json to
       # understand which version to install.
       - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: plugin/package.json
       - name: Setup Node.js environment
         uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'pnpm'
+          cache-dependency-path: plugin/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
@@ -61,7 +88,7 @@ jobs:
         if: steps.check-for-backend.outputs.has-backend == 'true'
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: plugin/go.mod
 
       - name: Lint backend
         if: steps.check-for-backend.outputs.has-backend == 'true'
@@ -69,6 +96,7 @@ jobs:
         with:
           version: latest
           args: ./...
+          working-directory: plugin
 
       - name: Build backend
         if: steps.check-for-backend.outputs.has-backend == 'true'
@@ -76,6 +104,7 @@ jobs:
         with:
           version: latest
           args: buildAll
+          workdir: plugin
 
       - name: Test backend
         if: steps.check-for-backend.outputs.has-backend == 'true'
@@ -83,6 +112,7 @@ jobs:
         with:
           version: latest
           args: test
+          workdir: plugin
 
       - name: Check for E2E
         id: check-for-e2e
@@ -130,7 +160,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.metadata.outputs.plugin-id }}-${{ steps.metadata.outputs.plugin-version }}
-          path: ${{ steps.metadata.outputs.plugin-id }}
+          path: plugin/${{ steps.metadata.outputs.plugin-id }}
           retention-days: 5
 
   resolve-versions:
@@ -168,7 +198,7 @@ jobs:
       - name: Download plugin
         uses: actions/download-artifact@v8
         with:
-          path: dist
+          path: plugin/dist
           name: ${{ needs.build.outputs.plugin-id }}-${{ needs.build.outputs.plugin-version }}
 
       - name: Execute permissions on binary
@@ -179,11 +209,14 @@ jobs:
       # pnpm action uses the packageManager field in package.json to
       # understand which version to install.
       - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: plugin/package.json
       - name: Setup Node.js environment
         uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'pnpm'
+          cache-dependency-path: plugin/pnpm-lock.yaml
 
       - name: Install dev dependencies
         run: pnpm install --frozen-lockfile --prefer-offline

@@ -211,3 +211,117 @@ pnpm typecheck; pnpm lint; pnpm test:ci     # never `pnpm test` (watch mode)
   plan unavailable = 2, SRM = 1, OK = 0) and a new test that the stat panel maps all four states. Plugin 66/66 pass, typecheck clean,
   gatekeeper 24/24 pass.
 - Still uncommitted (not pushed): bootstrap.mjs, docker-compose.yml, gatekeeper, dashboard JSON, provisioning/alerting/, this test.
+
+## Session of Nov 26 (late evening)
+- Open item 2 closed: a real Grafana-originated alert reached Flagsmith. The provisioned rule `SRM on paypal_button` fired on the
+  skewed simulator traffic, the contact point posted to the gatekeeper (`POST /hooks/feature-health 200` at 12:19:35Z), and
+  `GET /api/v1/projects/<id>/feature-health/events/` shows event 3, type UNHEALTHY, provider Grafana, with the rule summary and link.
+  Not yet seen from Grafana: the resolved path (HEALTHY); it needs the skew to clear (new experiment or reset).
+- New `plugin/tests/alerting.test.ts` (8 tests): the alert SQL equals the SRM panel SQL from `alloc` to `verdict`, only the
+  experiment WHERE differs, labels match the names in the SQL, fires only on verdict 1, noData/execErr resolve to OK, contact point
+  posts to the gatekeeper relay with no secret. Plugin 74/74 pass, typecheck clean.
+- README: Feature Health row and Limits updated (rule is provisioned), relay documented. `docs/WALKTHROUGH.md` added for the presenter.
+
+## Session of Nov 27 (night)
+
+Review findings 8 and 9 closed (the original reviewer text is not on disk; interpreted as in the Nov 26 open list above), open item 5 done
+in its safe part. Nothing committed or pushed, Docker and the stack were not started.
+
+- Finding 8 (conversions): the `conv` CTE took each identity's first conversion in the experiment window and only afterwards compared it
+  with the exposure time, so an identity that converted before its first exposure and again after was lost. `conv` now joins
+  `first_exposure` and keeps only conversions at or after the identity's first exposure (`s."timestamp" >= f.exposed_at`) BEFORE
+  `DISTINCT ON` picks the first one; the outer query only applies `$__timeFilter`. Changed: `stack/grafana/dashboards/experiment-room.json`
+  (panel 4, the only panel with a conversions CTE, plus its description) and `docs/events-sql.md` Query 1b (with a note). The SRM alert
+  rule has no conversions CTE, so it needed no change.
+- Finding 9 (`$experiment`): all 6 uses in the 5 SQL panels (`e.id = ...` in each, `em.experiment_id = ...` in panel 4) are now
+  `${experiment:sqlstring}::bigint`: Grafana quotes and escapes the value, the cast turns a non-number into an error. `docs/events-sql.md`
+  Query 2 uses the same form (it had a `$experiment_id` placeholder). The SRM alert still resolves its experiment by feature and
+  environment name, so it has no variable; its shared SQL (alloc to verdict) is untouched and `alerting.test.ts` still pins it equal to
+  the SRM panel.
+- Tests: `dashboard.test.ts` gains "never interpolates $experiment raw" (no bare `$experiment`, no other `${experiment:...}` format, both
+  uses in the conversions panel are cast) and a "conversions panel" block (exposure join and `>= f.exposed_at` inside the CTE before
+  `DISTINCT ON`, window kept, outer query has only `$__timeFilter`); the old `/\$experiment/` assertions and `alerting.test.ts` were
+  updated to the new form. Plugin tests 74 to 77 pass, typecheck and lint clean. Gatekeeper `node --test` 24/24 pass.
+- Item 5 (CI): `plugin/.github` moved to the repo root `.github/`. `ci.yml` now has a `gatekeeper` job
+  (`node --test stack/gatekeeper/gatekeeper.test.mjs`, Node 22, repo root) and the plugin jobs use `defaults.run.working-directory: plugin`,
+  `package_json_file: plugin/package.json`, `cache-dependency-path: plugin/pnpm-lock.yaml`, and `plugin/` artifact paths.
+  `bundle-stats.yml` passes `working-directory: plugin`; `is-compatible.yml` follows the same pattern and looks for `./plugin/src/module.ts*`.
+  `dependabot.yml` npm directory is `/plugin`. YAML parses; the workflows have NOT run on GitHub yet (there is no pushed repo).
+  The LICENSE files are untouched (root Apache-2.0), no root `package.json` or pnpm workspace was added.
+- `release.yml` and `cp-update.yml` are moved but DISABLED (`if: ${{ false }}`): the Grafana actions they use (`build-plugin`,
+  `create-plugin-update`) have no working-directory input and run at the repo root, where there is no `package.json`. They need a
+  plugin-only release flow before they come back (explicit pnpm build and zip steps in `plugin/`).
+
+Still open:
+- Run the new SQL in psql against the stack (not done tonight, no Docker): check panel 4 with a user who converted before and after
+  exposure (expect one conversion, counted after the exposure), and that the `'<id>'::bigint` form returns the same rows through
+  `/api/ds/query` in Grafana 13 (the `sqlstring` format is applied by the frontend; restart Grafana after the JSON change, see Known quirks).
+- Item 5 rest: root `pnpm-workspace.yaml` / `package.json` skipped on purpose (it would change how `plugin` installs); LICENSE reconcile
+  (README says root is Apache-2.0, `plugin/LICENSE` also Apache-2.0, nothing to do unless the plan's MIT is wanted).
+- Open items 1, 6, 7, 8 above are unchanged. The Query 1 (exposures) block in `events-sql.md` still uses `'$environment_key'` and
+  `'$feature'` placeholders (a doc template, not provisioned).
+
+### Review
+
+Code review of the night's uncommitted changes (findings 8 and 9, CI move, tests). Docker not started, nothing committed.
+
+Fixed:
+- HIGH, `.github/workflows/is-compatible.yml` "Find module.ts or module.tsx": the step inherited `defaults.run.working-directory: plugin`
+  but searched `./plugin/src`, i.e. `plugin/plugin/src`. `find` exits 1 on a missing path and the Actions bash shell runs with `-e`, so
+  the compatibility check would fail on every pull request. The step now has `working-directory: .`, so it finds `./plugin/src/module.ts`,
+  which is also the repo root relative path the `is-compatible` action expects. New `plugin/tests/workflows.test.ts` (3 tests) resolves
+  the step's working directory like Actions does and requires the module to exist (fails without the fix, checked), checks that every
+  `package_json_file` / `cache-dependency-path` exists, and that the gatekeeper job runs its test file from the repo root.
+- LOW, `dashboard.test.ts`: the "never raw" test also rejects the old `[[experiment]]` syntax (Grafana still interpolates it raw).
+- LOW, `docs/events-sql.md` Query 1b: the "13/19/34" numbers now say they were measured with the earlier form; the new form is not rerun.
+
+Checked, no change needed:
+- Finding 8 SQL (panel 4): `first_exposure` is not time filtered, so identities exposed before the dashboard range still attribute;
+  `conv` joins it and filters `>= f.exposed_at` before `DISTINCT ON (s.identifier) ... ORDER BY s.identifier, s."timestamp"`, so it picks
+  the first conversion after exposure. Window bounds handle `ended_at IS NULL`; `>= exp.started_at` is redundant with `>= f.exposed_at`
+  but harmless. Conversions are not filtered by `metadata.experiment_id` (custom events do not carry it), which is right. `$__timeFilter`
+  on `converted_at` in the outer query matches the x axis (conversion minute); the panel is a count, there is no denominator to keep
+  consistent. An identity whose first post exposure conversion is before the range is not counted even if it converts again inside the
+  range: intended (first conversion only). The index `(environment_key, event, identifier, timestamp)` covers the `conv` scan.
+- Finding 9: the `experiment` variable is `multi: false`, `includeAll: false`, and its values are `String(e.id)` (`experimentsToVariable`),
+  so `${experiment:sqlstring}` gives `'7'` and `'7'::bigint` works. Multi value would render `'1','2'::bigint` (syntax error) and All
+  would need `includeAll`, neither is possible with this definition. No raw use left in panels, alert YAML or docs; the plugin panels'
+  `experimentId: "$experiment"` is not SQL (the plugin interpolates it). With no experiment selected the panels error with
+  `invalid input syntax for type bigint: ""` (before: a syntax error), same visible result.
+- CI: `ci.yml` working-directory, pnpm `package_json_file`, `cache-dependency-path`, `go-version-file`, golangci/mage workdirs, the
+  `plugin/<id>` upload path and `plugin/dist` download path are consistent; `chmod ./dist/gpx_*` and `docker compose` run in `plugin/`
+  where the compose file is. `release.yml` / `cp-update.yml` `if: ${{ false }}` is valid; the jobs show as skipped (a tag push and the
+  monthly schedule still create a skipped run).
+- Tests: the conversions panel tests are string checks, but they fail on the old shape (no join in `conv`, `>= f.exposed_at` in the outer
+  query) and on a missing cast, so they lock the fixes; they do not execute SQL.
+
+Still open from the review:
+- `bundle-stats.yml` passes `working-directory: plugin` to `grafana/plugin-actions/bundle-size@bundle-size/v1.1.0`; not verified offline
+  that this action version has that input (an unknown input is only a warning, then the action would run at the repo root and fail).
+- Panels 4 and 5 label series with the raw `s.value`, while the SRM panels map NULL / empty to `(empty)`; a feature whose control value is
+  empty would show an unnamed series there. Pre-existing, not changed without a live Grafana to check.
+- The SQL is still not run in psql (see above). Plugin tests 80/80, gatekeeper 24/24, typecheck clean.
+
+### Follow-up
+
+Closes the two "Still open from the review" items about series names and `bundle-stats.yml`. Nothing committed or pushed, Docker not started.
+
+- Panels 4 and 5 series names: `stack/grafana/dashboards/experiment-room.json` panel 4 (conversions) now selects
+  `COALESCE(NULLIF(f.variant, ''), '(empty)') AS metric` and panel 5 (exposures) `COALESCE(NULLIF(variant, ''), '(empty)') AS metric`, the
+  same expression the SRM panels use (`observed` CTE, `expected` CTE). Everything else in both queries is unchanged (`${experiment:sqlstring}::bigint`,
+  the finding 8 `conv` join on `first_exposure` with `>= f.exposed_at` before `DISTINCT ON`). `GROUP BY 1, 2` still groups by the mapped name.
+  A feature whose variant value is NULL or empty now shows as `(empty)` and matches the name in the SRM table. Test: `plugin/tests/dashboard.test.ts`
+  "names the per-minute series with the same (empty) mapping as the SRM panels" (checks both panels use the mapping and neither uses the raw
+  `variant AS metric`). Restart Grafana after the JSON change (see Known quirks). Not run against a live Postgres.
+- `bundle-stats.yml` evidence (read only `gh api` GET of `grafana/plugin-actions`, tag `bundle-size/v1.1.0`, commit a66a1c96):
+  - `bundle-size/action.yml` DOES declare the input `working-directory` ("The working directory to run the action in.", default `.`), so the
+    input name is valid. It is used by the "Build project to generate stats" step, the stats artifact path and the report script.
+  - BUT the "Install dependencies" step is `run: ${{ github.action_path }}/pm.sh install` with NO `working-directory`, so it runs at the repo
+    root. `pm.sh` picks the package manager from `yarn.lock` / `package-lock.json` in the current directory, else `pnpm install`. This repo has
+    no `package.json` at the root (the plugin is in `plugin/`), so the install fails. A composite action's steps do not inherit the workflow's
+    `defaults.run.working-directory`, so the workflow cannot fix it from outside. The same install step is in `bundle-size/v1.1.1` and
+    `v1.1.2` (latest tags listed: v1, v1.0 to v1.0.3, v1.1, v1.1.0 to v1.1.2), so bumping the version does not help.
+  - Decision: `.github/workflows/bundle-stats.yml` job `compare` now has `if: ${{ false }}` with a comment, like `release.yml`. Re-enable when the
+    action installs in the working directory, or replace it with explicit `pnpm install` and `pnpm build --profile --json stats.json` steps in `plugin/`.
+- Checks: `pnpm test:ci` in `plugin/` 81/81 pass (8 suites, was 80), `pnpm typecheck` clean. The YAML edit is a comment plus one `if:` line (a YAML
+  parser was not available offline, the file shape is the same as `release.yml`).

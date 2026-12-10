@@ -10,8 +10,10 @@ on:
 # `pull requests: read and write`
 # `workflows: read and write`
 
+# DISABLED for the same reason as release.yml: create-plugin-update runs at the repo root, the plugin is in plugin/.
 jobs:
   release:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     steps:
       - uses: grafana/plugin-actions/create-plugin-update@create-plugin-update/v2.0.2

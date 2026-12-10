@@ -120,6 +120,11 @@ gatekeeper container can read (`MASTER_KEY_FILE`), and the Grafana data source s
 
 Results refresh stays Grafana Admin only (the plugin route has `reqRole: Admin`). Viewers read the last computed results.
 
+**Feature Health relay.** The gatekeeper also answers `POST /hooks/feature-health` and forwards the Grafana alert to
+Flagsmith's Feature Health webhook. That webhook URL contains a secret, and in Grafana 13 every Viewer (anonymous
+ones too) can read contact point settings, so the secret lives only in the gatekeeper (`FEATURE_HEALTH_PATH_FILE`,
+written by the bootstrap) and the Grafana contact point just points at `http://gatekeeper:8080/hooks/feature-health`.
+
 ## How Flagsmith is used
 
 | Flagsmith surface | How FlagScope uses it |
@@ -128,7 +133,7 @@ Results refresh stays Grafana Admin only (the plugin route has `reqRole: Admin`)
 | Flagsmith database warehouse (Postgres) | SDK events (`$flag_exposure` and custom events) are read directly with a read-only role for the per-minute exposure and conversion charts and the SRM chi-square. Flagsmith's own `srm_p_value` is empty in 2.295.2, so the test is computed in SQL. |
 | Flagsmith SDK events | The simulator uses the real Node SDK: `getExperimentFlag` records exposures, `trackEvent` records conversions. |
 | Grafana integration (annotations) | Flagsmith pushes a Grafana annotation on every flag change; the dashboard shows them on the time series. Set up by the bootstrap. |
-| Feature Health | A Grafana contact point that posts to a Flagsmith Feature Health webhook is created by the bootstrap, so a Grafana alert on the SRM check can mark the flag Unhealthy. The alert rule itself is not provisioned yet (see Limits). |
+| Feature Health | A provisioned Grafana alert rule runs the same SRM check as the dashboard every 20 seconds. When it fires, Flagsmith marks the flag Unhealthy; when it resolves, Healthy. The alert goes through the gatekeeper's relay (see below), so the webhook secret never sits in Grafana. |
 
 ## What FlagScope is not
 
@@ -143,7 +148,8 @@ It never ends, completes or rolls out an experiment, never edits flags, and does
   (from its start, and by `experiment_id` in the event metadata), and any exposure to a variant that is not in the
   plan turns it red on its own. If no allocation is found at all (the rollout segment override was removed), there is
   no plan to test against: the check stays "Split OK" and the tables show no expected values.
-- Provisioned alert rule (SRM to Feature Health) is not shipped yet; the contact point exists, the rule is next.
+- The SRM alert rule watches the bundled `paypal_button` experiment in the Development environment. To watch another
+  feature, change the two names in its SQL and its two labels together (`stack/grafana/provisioning/alerting/`).
 - The plugin id uses the placeholder org slug `abhi0404`; it changes before a signed release.
 - Anonymous Viewer access in the demo stack also lets visitors run read-only SQL on the granted Flagsmith tables
   through the PostgreSQL data source (identifiers of simulated users, client environment keys). Fine for a local demo,

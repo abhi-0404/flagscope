@@ -82,20 +82,26 @@ WITH first_exposure AS (
   WHERE environment_key = '$environment_key' AND event = chr(36) || 'flag_exposure' AND feature_name = '$feature'
   ORDER BY identifier, "timestamp"
 ), conv AS (
-  SELECT DISTINCT ON (identifier) identifier, "timestamp" AS converted_at
-  FROM experimentation_sdkexperimentationevent
-  WHERE environment_key = '$environment_key' AND event = '$metric_event'
-  ORDER BY identifier, "timestamp"
+  SELECT DISTINCT ON (s.identifier) s.identifier, s."timestamp" AS converted_at
+  FROM experimentation_sdkexperimentationevent s
+  JOIN first_exposure f ON f.identifier = s.identifier
+  WHERE s.environment_key = '$environment_key' AND s.event = '$metric_event'
+    AND s."timestamp" >= f.exposed_at
+  ORDER BY s.identifier, s."timestamp"
 )
 SELECT date_trunc('minute', c.converted_at) AS time, f.variant AS metric, count(*) AS conversions
 FROM conv c JOIN first_exposure f USING (identifier)
-WHERE c.converted_at >= f.exposed_at AND $__timeFilter(c.converted_at)
+WHERE $__timeFilter(c.converted_at)
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-(`$metric_event` = `checkout_completed`.) Tested form returned 13/19/34 (control/a/b) in the first minute, matching the 51/53/92 totals in the REST results.
+The first conversion is taken AFTER the identity's first exposure (`s."timestamp" >= f.exposed_at` inside `conv`, before `DISTINCT ON`). Taking the first conversion ever and only then comparing it with the exposure time loses an identity that converted before it was exposed and again afterwards. The Experiment Room panel does the same and also keeps conversions inside the experiment window (`started_at` to `ended_at`).
+
+(`$metric_event` = `checkout_completed`.) Tested form returned 13/19/34 (control/a/b) in the first minute, matching the 51/53/92 totals in the REST results. Those numbers were measured with the earlier form (first conversion ever, then compared with the exposure); the current form has not been rerun in psql yet.
 
 ## Query 2: SRM (sample ratio mismatch) chi-square inputs
+
+In the dashboard the experiment id is a Grafana variable and is always written `${experiment:sqlstring}::bigint` (never a bare `$experiment`): `sqlstring` quotes and escapes the value, and the cast turns anything that is not a number into an error instead of SQL.
 
 Inputs per variant: observed exposures (first exposure per identity), the expected share, and the resulting chi-square statistic.
 
@@ -108,7 +114,7 @@ WITH exp AS (
   FROM experimentation_experiment e
   JOIN environments_environment env ON env.id = e.environment_id
   JOIN features_feature f ON f.id = e.feature_id
-  WHERE e.id = $experiment_id
+  WHERE e.id = ${experiment:sqlstring}::bigint
 ),
 alloc AS (
   SELECT mo.string_value AS variant, mv.percentage_allocation::numeric / 100 AS p

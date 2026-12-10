@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: '/'
+    directory: '/plugin'
     schedule:
       interval: 'weekly'
     # Wait 5 days before updating to help circumvent supply chain attacks
